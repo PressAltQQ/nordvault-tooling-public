@@ -9,7 +9,7 @@ import fcntl, json, os, signal, subprocess, sys, time
 from pathlib import Path
 
 DEFAULT_THRESHOLD = 240000
-DEFAULT_HARD_THRESHOLD = 265000
+DEFAULT_HARD_THRESHOLD = 255000
 TAIL_BYTES = 2 * 1024 * 1024
 STATE_DIR = Path(os.environ.get(
     "CLAUDE_HANDOFF_STATE_DIR",
@@ -41,6 +41,7 @@ INJECT_AUTO_MSG = (
     "Продолжай работу с раздела «следующие шаги», учитывая, что после handoff'а работа могла продвинуться "
     "(см. саммари). Содержимое handoff'а:\n\n"
 )
+PLACED_MARKER = "[handoff-compact] Контекст заменён"  # first line of the context the mod builds
 INJECT_MAX_CHARS = 9500  # Claude Code caps additionalContext at 10,000 chars
 INJECT_READ_NOTE = (
     "⚠️ Handoff длиннее лимита вставки — ПЕРВЫМ ДЕЛОМ прочитай `{path}` целиком (Read), "
@@ -87,7 +88,8 @@ def context_tokens(transcript_path):
 
 
 def is_handoff_write(data):
-    if data.get("tool_name") != "Write":
+    # Same rule as isHandoffPath() in claude-mods/handoff-compact/hooks/register.ts.
+    if data.get("tool_name") not in ("Write", "Edit", "MultiEdit"):
         return False
     ti = data.get("tool_input")
     fp = ti.get("file_path") if isinstance(ti, dict) else None
@@ -96,7 +98,7 @@ def is_handoff_write(data):
     base = os.path.basename(fp)
     if time.strftime("%Y-%m-%d") not in base:
         return False
-    return "/handoffs/" in fp or "handoff" in base.lower()
+    return "/handoffs/" in fp
 
 
 def load_state(path):
@@ -287,18 +289,64 @@ def main():
     if data.get("hook_event_name") == "PreCompact":
         generate_handoff(data, sid, STATE_DIR / (sid + ".json"))  # no lock while calling the CLI
         return
+    flag_placed = (data.get("hook_event_name") == "SessionStart" and data.get("source") == "compact"
+                   and consume_placed_flag(sid))
     fd = acquire_lock(STATE_DIR / (sid + ".lock"))
     if fd is None:
         return
     try:
-        handle(data, STATE_DIR / (sid + ".json"))
+        handle(data, STATE_DIR / (sid + ".json"), flag_placed)
     finally:
         os.close(fd)  # releases flock
 
 
-def inject_handoff(state, spath):
+def marker_after_last_boundary(tp):
+    """True when the transcript tail after its last compact_boundary holds the mod's marker."""
+    try:
+        p = Path(tp)
+        size = p.stat().st_size
+        with open(p, "rb") as f:
+            f.seek(max(0, size - TAIL_BYTES))
+            lines = f.read().split(b"\n")
+    except Exception:
+        return False
+    last = None
+    for i, line in enumerate(lines):
+        if b'"compact_boundary"' in line:
+            try:
+                e = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(e, dict) and e.get("type") == "system" and e.get("subtype") == "compact_boundary":
+                last = i
+    if last is None:
+        return False
+    return any(PLACED_MARKER.encode() in l for l in lines[last + 1:last + 40])
+
+
+def consume_placed_flag(sid):
+    """Read and delete the flag the mod leaves (STATE_DIR/<sid>.placed). Called before the lock,
+    so a stale flag cannot survive a failed lock and skip a later injection."""
+    flag = STATE_DIR / (sid + ".placed")
+    try:
+        if flag.exists():
+            flag.unlink()
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def inject_handoff(state, spath, data, flag_placed=False):
+    tp = data.get("transcript_path")
+    placed = flag_placed or (bool(tp) and marker_after_last_boundary(tp))
     path = state.get("handoff_path")
     if not path:
+        return
+    if placed:
+        state.pop("handoff_path", None)
+        state.pop("handoff_auto", None)
+        save_state(spath, state)
         return
     try:
         text = Path(path).read_text(errors="replace")
@@ -316,13 +364,13 @@ def inject_handoff(state, spath):
                      ensure_ascii=False))
 
 
-def handle(data, spath):
+def handle(data, spath, flag_placed=False):
     event = data.get("hook_event_name")
     state = {"warned_soft": False, "warned_hard": False, "written": False, "stop_blocked": False}
     state.update(load_state(spath))
     if event == "SessionStart":
         if data.get("source") == "compact":
-            inject_handoff(state, spath)
+            inject_handoff(state, spath, data, flag_placed)
         return
     soft = int(os.environ.get("CLAUDE_HANDOFF_TOKENS") or DEFAULT_THRESHOLD)
     hard = int(os.environ.get("CLAUDE_HANDOFF_HARD_TOKENS") or DEFAULT_HARD_THRESHOLD)

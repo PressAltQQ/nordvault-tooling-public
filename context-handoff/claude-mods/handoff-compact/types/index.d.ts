@@ -15,6 +15,11 @@ declare module 'claude-code' {
       pending: string
       // The attempt in flight, so two turn ends never start two compactions.
       compacting: HandoffCompactInFlight
+      // Handoff paths this session created with Write; only these may become pending through Edit/MultiEdit.
+      written: string[]
+      // Handoff the session.compact hook has already placed into the context ('' when none); a second
+      // compaction for the same path is not started.
+      answered: string
     }
   }
 }

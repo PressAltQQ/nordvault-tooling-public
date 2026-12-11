@@ -10,11 +10,11 @@ Paths assume this repository is cloned to `~/.claude/hooks`.
 | `SessionStart` (no matcher) | `vault-session-start.sh` | Resolves the project, injects the agent contract. | Vault: required |
 | `PostToolUse` `Write\|Edit\|MultiEdit\|Bash` | `vault-post-tool-use.sh` | Collects artifacts and commits. | Vault: required |
 | `Stop` → `vault-stop.sh` | `vault-stop.sh` | Commit sweep, narrative reminder. | Vault: required |
-| `SessionStart` `compact`, `PostToolUse` `*`, `UserPromptSubmit`, `Stop` → `context-handoff.py`, `PreCompact` `auto` | `context-handoff.py` | Context handoff (see the README section "Context handoff"). | Optional; independent of the vault hooks |
+| `SessionStart` `compact`, `PostToolUse` `*`, `UserPromptSubmit`, `Stop` → `context-handoff.py`, `PreCompact` `auto` | `context-handoff.py` | Context handoff (a separate component, see [`context-handoff/README.md`](../context-handoff/README.md)). | Optional; independent of the vault hooks |
 
 If you only want the vault, keep the three vault entries and drop the rest. For context handoff
-alone, keep the `context-handoff.py` entries (the `handoff-compact` mod is installed separately,
-see the main README).
+alone, keep the `context-handoff.py` entries (the `handoff-compact` mod is installed separately);
+install steps are in [`context-handoff/README.md`](../context-handoff/README.md).
 
 ## Merging into `~/.claude/settings.json`
 

@@ -77,11 +77,12 @@ def test_handoff_write_suppresses_stop(env):
     assert env("Stop") == ""
 
 
-def test_handoff_basename_detected(env):
+def test_handoff_outside_handoffs_dir_not_detected(env):
+    # same rule as the mod: the path must hold /handoffs/ (a name with "handoff" is not enough)
     env("PostToolUse")
     env("PostToolUse", tool_name="Write",
         tool_input={"file_path": f"/r/{TODAY}-HANDOFF-notes.md"})
-    assert json.loads((env.state / "s1.json").read_text())["written"] is True
+    assert json.loads((env.state / "s1.json").read_text())["written"] is False
 
 
 def test_non_handoff_write_ignored(env):
@@ -231,10 +232,85 @@ def test_handoff_path_not_stored_without_warning(env, tmp_path):
     assert "handoff_path" not in st(env) if (env.state / "s1.json").exists() else True
 
 
+def auto_handoff(env, path):
+    """State as after an auto-generated handoff (PreCompact)."""
+    env.state.mkdir(exist_ok=True)
+    (env.state / "s1.json").write_text(json.dumps({"handoff_path": str(path), "handoff_auto": True}))
+
+
+MARK = "[handoff-compact] Контекст заменён handoff'ом /x вместо саммари."
+
+
+def boundary_tr(env, tmp_path, with_marker):
+    rows = [usage_entry(1, 1000, 0),
+            {"type": "system", "subtype": "compact_boundary", "isSidechain": False},
+            {"type": "user", "isCompactSummary": True,
+             "message": {"role": "user", "content": (MARK if with_marker else "This session ...") + "\ntext"}}]
+    tr = tmp_path / "tb.jsonl"
+    tr.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n")
+    return tr
+
+
+def agent_handoff(env, tmp_path):
+    h = tmp_path / "handoffs" / f"{TODAY}-x.md"
+    h.parent.mkdir()
+    h.write_text("СЕКРЕТ-СОДЕРЖИМОЕ")
+    counted_write(env, h)
+    return h
+
+
+def test_agent_handoff_injected_when_mod_did_not_place_it(env, tmp_path):
+    h = agent_handoff(env, tmp_path)
+    tr = boundary_tr(env, tmp_path, with_marker=False)
+    c = ctx(env("SessionStart", source="compact", transcript=tr))
+    assert str(h) in c and "СЕКРЕТ-СОДЕРЖИМОЕ" in c and "саммари компакта вторично" in c
+    assert "handoff_path" not in st(env)
+
+
+def test_agent_handoff_not_injected_when_marker_after_boundary(env, tmp_path):
+    agent_handoff(env, tmp_path)
+    tr = boundary_tr(env, tmp_path, with_marker=True)
+    assert env("SessionStart", source="compact", transcript=tr) == ""
+    assert "handoff_path" not in st(env)
+
+
+def test_agent_handoff_not_injected_when_placed_flag_exists_and_flag_consumed(env, tmp_path):
+    agent_handoff(env, tmp_path)
+    flag = env.state / "s1.placed"
+    flag.write_text("1")
+    tr = boundary_tr(env, tmp_path, with_marker=False)
+    assert env("SessionStart", source="compact", transcript=tr) == ""
+    assert not flag.exists() and "handoff_path" not in st(env)
+
+
+def test_stale_flag_is_consumed_even_when_the_lock_is_held(env, tmp_path):
+    import fcntl
+    env.state.mkdir(exist_ok=True)
+    flag = env.state / "s1.placed"
+    flag.write_text("1")
+    fd = os.open(str(env.state / "s1.lock"), os.O_CREAT | os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        assert env("SessionStart", source="compact") == ""  # the lock is not obtained: nothing happens
+    finally:
+        os.close(fd)
+    assert not flag.exists()
+
+
+def test_marker_before_the_last_boundary_is_not_a_signal(env, tmp_path):
+    agent_handoff(env, tmp_path)
+    rows = [{"type": "user", "message": {"role": "user", "content": MARK}},
+            {"type": "system", "subtype": "compact_boundary"},
+            {"type": "user", "isCompactSummary": True, "message": {"role": "user", "content": "plain"}}]
+    tr = tmp_path / "t2.jsonl"
+    tr.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    assert "СЕКРЕТ-СОДЕРЖИМОЕ" in ctx(env("SessionStart", source="compact", transcript=tr))
+
+
 def test_sessionstart_compact_injects_once(env, tmp_path):
     h = tmp_path / f"{TODAY}-handoff.md"
     h.write_text("СЕКРЕТ-СОДЕРЖИМОЕ")
-    counted_write(env, h)
+    auto_handoff(env, h)
     out = json.loads(env("SessionStart", source="compact"))["hookSpecificOutput"]
     assert out["hookEventName"] == "SessionStart"
     assert str(h) in out["additionalContext"] and "СЕКРЕТ-СОДЕРЖИМОЕ" in out["additionalContext"]
@@ -244,7 +320,8 @@ def test_sessionstart_compact_injects_once(env, tmp_path):
 
 @pytest.mark.parametrize("src", ["startup", "clear", "resume"])
 def test_sessionstart_other_sources_silent(env, tmp_path, src):
-    h = tmp_path / f"{TODAY}-handoff.md"
+    h = tmp_path / "handoffs" / f"{TODAY}-handoff.md"
+    h.parent.mkdir(exist_ok=True)
     h.write_text("x")
     counted_write(env, h)
     assert env("SessionStart", source=src) == ""
@@ -254,7 +331,7 @@ def test_sessionstart_other_sources_silent(env, tmp_path, src):
 def test_inject_big_file_fits_limit_and_asks_read(env, tmp_path):
     h = tmp_path / f"{TODAY}-handoff.md"
     h.write_text("a" * 50000)
-    counted_write(env, h)
+    auto_handoff(env, h)
     c = ctx(env("SessionStart", source="compact"))
     assert len(c) <= 9500 and str(h) in c and "(Read)" in c and "a" * 1000 in c
 
@@ -262,13 +339,14 @@ def test_inject_big_file_fits_limit_and_asks_read(env, tmp_path):
 def test_inject_small_file_whole_no_read_note(env, tmp_path):
     h = tmp_path / f"{TODAY}-handoff.md"
     h.write_text("b" * 5000)
-    counted_write(env, h)
+    auto_handoff(env, h)
     c = ctx(env("SessionStart", source="compact"))
     assert "b" * 5000 in c and "(Read)" not in c
 
 
 def test_rearm_keeps_handoff_path(env, tmp_path):
-    h = tmp_path / f"{TODAY}-handoff.md"
+    h = tmp_path / "handoffs" / f"{TODAY}-handoff.md"
+    h.parent.mkdir(exist_ok=True)
     h.write_text("x")
     counted_write(env, h)
     env.write([usage_entry(1, 1000, 0)])
@@ -277,7 +355,7 @@ def test_rearm_keeps_handoff_path(env, tmp_path):
 
 
 def test_missing_handoff_file_silent(env, tmp_path):
-    counted_write(env, tmp_path / f"{TODAY}-gone-handoff.md")
+    auto_handoff(env, tmp_path / f"{TODAY}-gone-handoff.md")
     assert env("SessionStart", source="compact") == ""
 
 
@@ -293,21 +371,29 @@ def test_instructions_end_turn_and_mention_mod(env):
     assert "продолжай работу" not in msg
 
 
-def test_default_thresholds_240k_265k(env):
+def test_default_thresholds_240k_255k(env):
     env.write([usage_entry(1, 239000, 0)])  # 239,001: below soft
     assert env("UserPromptSubmit", sid="a") == ""
     env.write([usage_entry(1, 241000, 0)])  # soft zone
     assert "мягкий порог 240,000" in ctx(env("UserPromptSubmit", sid="b"))
     assert env("Stop", sid="b") == ""  # below hard: no block
-    env.write([usage_entry(1, 266000, 0)])  # past hard
-    assert "жёсткий порог 265,000" in ctx(env("UserPromptSubmit", sid="c"))
+    env.write([usage_entry(1, 256000, 0)])  # past hard
+    assert "жёсткий порог 255,000" in ctx(env("UserPromptSubmit", sid="c"))
 
 
-def test_edit_of_todays_handoff_not_counted(env, tmp_path):
+@pytest.mark.parametrize("tool", ["Edit", "MultiEdit"])
+def test_edit_of_todays_handoff_counted(env, tool):
     env("PostToolUse")
-    env("PostToolUse", tool_name="Edit", tool_input={"file_path": f"/r/handoffs/{TODAY}-x.md"})
+    p = f"/r/handoffs/{TODAY}-x.md"
+    env("PostToolUse", tool_name=tool, tool_input={"file_path": p})
     s = st(env)
-    assert s["written"] is False and "handoff_path" not in s
+    assert s["written"] is True and s["handoff_path"] == p
+
+
+def test_edit_of_non_handoff_not_counted(env):
+    env("PostToolUse")
+    env("PostToolUse", tool_name="Edit", tool_input={"file_path": f"/r/docs/{TODAY}-x.md"})
+    assert st(env)["written"] is False
 
 
 def test_write_of_old_dated_handoff_not_counted(env):
@@ -391,7 +477,8 @@ def test_precompact_agent_id_nothing(env, pc):
 
 
 def test_precompact_existing_handoff_skips_cli(env, pc, tmp_path):
-    h = tmp_path / f"{TODAY}-handoff.md"
+    h = tmp_path / "handoffs" / f"{TODAY}-handoff.md"
+    h.parent.mkdir(exist_ok=True)
     h.write_text("x")
     counted_write(env, h)
     pc("ok")

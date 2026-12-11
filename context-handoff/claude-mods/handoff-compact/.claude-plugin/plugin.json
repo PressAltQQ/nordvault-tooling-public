@@ -11,7 +11,7 @@
       "type": "number",
       "title": "Min context tokens",
       "description": "Compact after a handoff only if the context holds at least this many tokens (a handoff written early in a session must not compact it).",
-      "default": 100000
+      "default": 230000
     },
     "autoContinue": {
       "type": "boolean",

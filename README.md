@@ -109,34 +109,9 @@ python3 vault.py backfill      # one-time import of existing artifacts
 }
 ```
 
-## Context handoff + `handoff-compact` mod (Claude Code)
+## Context handoff (separate component)
 
-Goal: a session's context never grows past ~300k tokens. Instead of a plain autocompact the agent writes a handoff file, and right after it the session is compacted and continues from that file.
-
-- `context-handoff.py` (classic hooks: `PostToolUse`, `UserPromptSubmit`, `Stop`, `PreCompact`, `SessionStart`) asks the agent to write a handoff at 240k tokens (soft) / 265k (hard; env `CLAUDE_HANDOFF_TOKENS` / `CLAUDE_HANDOFF_HARD_TOKENS`), tells it to end the turn after the handoff, and re-injects the handoff after a compaction. Fallback: on an `auto` PreCompact with no handoff it generates one from the transcript.
-- `claude-mods/handoff-compact/` is a Claude Code **mod** (function-hook plugin). Plain hooks cannot start `/compact`; a mod can. Behaviour:
-  - **Detection:** the *main* agent successfully runs `Write`/`Edit`/`MultiEdit` on an `.md` file whose path contains `/handoffs/` and whose name contains today's local date (`YYYY-MM-DD`, from the mod's clock). Old handoffs and specs elsewhere (e.g. `docs/superpowers/specs/<today>-handoff-…md`) do not count; subagents never count. The path is kept as *pending* until the compaction really happened.
-  - **When:** at the end of that agent's turn (not if interrupted), if the context holds at least `minTokens` (`$.session.usage()`); a handoff written early in a session compacts nothing.
-  - **Compaction:** `$.session.compact({ instructions })`, retried for ~10 s while the turn is still closing; in `claude -p` / SDK sessions such as BB that API is refused, so it runs the `/compact` command via `$.command.run` instead (reported as trigger `manual`, so the `auto` PreCompact auto-handoff does not fire). The context must really shrink (`tokens` undefined right after, or below the earlier reading); otherwise nothing more is sent. A separate in-flight record prevents two compactions of one handoff, also across a reload.
-  - **Continuation** (`autoContinue`): a framed prompt from the mod, saying it is an automatic message and not the user's consent: use the handoff, continue from "next steps", do nothing needing confirmation, repeat a pending question and stop. Tried twice at most, independently of the compaction (it never compacts again); a prompt dropped by a hook is logged.
-  - **Cancellation:** a prompt from the person (terminal, bridge, SDK host, channel; not task notifications, engine continuations or the mod's own prompts) before the compaction cancels the attempt and the handoff stays pending for the next turn end; during the compaction it only skips the continuation.
-
-Install (user level):
-
-```bash
-cp -r claude-mods/handoff-compact ~/.claude/mods/handoff-compact
-```
-
-`~/.claude/settings.json`:
-
-```json
-{
-  "env": { "CLAUDE_CODE_PLUGIN_DIRS": "~/.claude/mods/handoff-compact" },
-  "autoCompactWindow": 300000
-}
-```
-
-`CLAUDE_CODE_PLUGIN_DIRS` names plugin folders for sessions where no `--plugin-dir` flag can be given (desktop app, SDK hosts such as BB); it is read from the process environment or the `env` block of `~/.claude/settings.json` (never from a project's settings). `autoCompactWindow: 300000` keeps the engine's own autocompact as a safety net above the handoff thresholds. Also deploy `context-handoff.py` to `~/.claude/hooks/`. Check the mod with `claude plugin validate claude-mods/handoff-compact` and `claude plugin test claude-mods/handoff-compact`.
+Keeps a Claude Code session's context under ~300k tokens by compacting through an agent-written handoff file instead of a plain autocompact. It is independent of the vault tooling and can be used without a vault: see [`context-handoff/README.md`](context-handoff/README.md).
 
 ## Install — Hermes
 
