@@ -1,0 +1,10 @@
+# Runtime state — per-session env files, regenerated on every session
+state/
+# Append-only hook event log — local telemetry, not source
+log/
+# Local backups taken before edits
+_backups/
+# Python / pytest caches
+__pycache__/
+*.pyc
+.pytest_cache/

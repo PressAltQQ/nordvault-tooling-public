@@ -1,0 +1,23 @@
+{
+  "name": "handoff-compact",
+  "version": "0.1.0",
+  "description": "After the agent writes a handoff file in a long session, compacts the context right away and continues from the handoff.",
+  "author": {
+    "name": "PressAltQQ"
+  },
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "minTokens": {
+      "type": "number",
+      "title": "Min context tokens",
+      "description": "Compact after a handoff only if the context holds at least this many tokens (a handoff written early in a session must not compact it).",
+      "default": 100000
+    },
+    "autoContinue": {
+      "type": "boolean",
+      "title": "Auto-continue",
+      "description": "After the compaction, send a prompt that makes the agent continue from the handoff.",
+      "default": true
+    }
+  }
+}

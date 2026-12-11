@@ -1,0 +1,3 @@
+name: nordvault-daycheck
+version: "1.0"
+description: NordVault helper - once-per-day vault reminder, rewrite of false "vault:" markers with a next-turn nudge, and the real Telegram topic name injected into the turn.
